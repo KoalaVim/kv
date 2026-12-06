@@ -209,7 +209,41 @@ pub fn cmd_env_fork(source: &str, name: &str) -> Result<PathBuf, String> {
     Ok(dest_config)
 }
 
+/// Copy `src` to `dst`. On macOS the whole tree is first tried as one APFS
+/// copy-on-write clone (`clonefile(2)` on the directory), which takes well under
+/// a second even for multi-GB envs; anything else falls back to a file walk.
 fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if clone_tree(src, dst).is_ok() {
+        return Ok(());
+    }
+    copy_dir_walk(src, dst)
+}
+
+/// Clone a whole directory tree in one syscall. Fails when `dst` already
+/// exists or the filesystem cannot clone (non-APFS, cross-volume).
+#[cfg(target_os = "macos")]
+fn clone_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let to_c = |p: &Path| {
+        CString::new(p.as_os_str().as_bytes())
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+    };
+    let (src_c, dst_c) = (to_c(src)?, to_c(dst)?);
+    // SAFETY: both pointers are valid NUL-terminated strings for the call.
+    if unsafe { libc::clonefile(src_c.as_ptr(), dst_c.as_ptr(), 0) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn copy_dir_walk(src: &Path, dst: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
@@ -228,7 +262,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
                 }
             }
         } else if ty.is_dir() {
-            copy_dir_recursive(&entry.path(), &dst_path)?;
+            copy_dir_walk(&entry.path(), &dst_path)?;
         } else {
             fs::copy(entry.path(), dst_path)?;
         }
@@ -471,6 +505,24 @@ mod tests {
 
         assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "hello");
         assert_eq!(fs::read_to_string(dst.join("sub/b.txt")).unwrap(), "world");
+    }
+
+    #[test]
+    fn test_copy_dir_walk_fallback() {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("sub/b.txt"), "world").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("sub/b.txt", src.join("link")).unwrap();
+
+        copy_dir_walk(&src, &dst).unwrap();
+
+        assert_eq!(fs::read_to_string(dst.join("sub/b.txt")).unwrap(), "world");
+        #[cfg(unix)]
+        assert_eq!(fs::read_link(dst.join("link")).unwrap(), PathBuf::from("sub/b.txt"));
     }
 
     // --- format_size ---
