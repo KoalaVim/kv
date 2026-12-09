@@ -14,10 +14,17 @@ pub fn cmd_update(
 ) -> Result<(), String> {
     let kvim_dir = env_kvim_dir(env_name);
     if !kvim_dir.exists() {
-        return Err(format!(
-            "KoalaVim not found at: {}\nRun `kv` first to let lazy.nvim install KoalaVim.",
-            kvim_dir.display()
-        ));
+        eprintln!(
+            "KoalaVim not found at {}; letting lazy.nvim install it",
+            kvim_dir.display().to_string().dimmed()
+        );
+        lockfile::install_missing_plugins(env_name)?;
+        if !kvim_dir.exists() {
+            return Err(format!(
+                "lazy.nvim did not install KoalaVim at: {}\nRun `kv` once and check its errors.",
+                kvim_dir.display()
+            ));
+        }
     }
 
     if is_repo_dirty(&kvim_dir)? {
@@ -26,6 +33,21 @@ pub fn cmd_update(
             return Err(
                 "KoalaVim dir has uncommitted changes. Use --force to override.".to_string(),
             );
+        }
+    }
+
+    if let Some(branch) = branch_mismatch(&current_branch(&kvim_dir)?, target) {
+        eprintln!(
+            "{} KoalaVim is on branch {}, not {}",
+            "warning:".yellow().bold(),
+            branch.cyan().bold(),
+            target.cyan().bold()
+        );
+        if !force {
+            return Err(format!(
+                "Updating would reset branch '{}' to {}/{}. Switch to '{}' first, or use --force.",
+                branch, remote, target, target
+            ));
         }
     }
 
@@ -60,6 +82,27 @@ fn is_repo_dirty(repo_dir: &std::path::Path) -> Result<bool, String> {
     Ok(!output.stdout.is_empty())
 }
 
+/// The checked-out branch, empty on a detached HEAD.
+fn current_branch(repo_dir: &std::path::Path) -> Result<String, String> {
+    let output = Command::new("git")
+        .args(["branch", "--show-current"])
+        .current_dir(repo_dir)
+        .output()
+        .map_err(|e| format!("Failed to run git branch: {}", e))?;
+    if !output.status.success() {
+        return Err("git branch --show-current failed".to_string());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// The checked-out branch when resetting it to `target` would move another
+/// branch's name onto `target`. A commit target or a detached HEAD never
+/// mismatches: pinning a commit resets whatever is checked out, as before.
+fn branch_mismatch<'a>(current: &'a str, target: &str) -> Option<&'a str> {
+    let target_is_branch = !crate::version::is_commit_hash(target);
+    (target_is_branch && !current.is_empty() && current != target).then_some(current)
+}
+
 fn git_fetch(repo_dir: &std::path::Path, remote: &str) -> Result<(), String> {
     eprintln!("{} from {}...", "Fetching".green(), remote.dimmed());
     let status = Command::new("git")
@@ -86,10 +129,7 @@ fn git_reset(repo_dir: &std::path::Path, target: &str) -> Result<(), String> {
 }
 
 fn resolve_target(target: &str, remote: &str) -> String {
-    let is_commit_hash =
-        target.len() >= 4 && target.len() <= 40 && target.chars().all(|c| c.is_ascii_hexdigit());
-
-    if is_commit_hash {
+    if crate::version::is_commit_hash(target) {
         target.to_string()
     } else {
         format!("{}/{}", remote, target)
@@ -123,6 +163,14 @@ fn backup_lockfile(env_name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_branch_mismatch() {
+        assert_eq!(branch_mismatch("feat/x", "master"), Some("feat/x"));
+        assert_eq!(branch_mismatch("master", "master"), None);
+        assert_eq!(branch_mismatch("", "master"), None);
+        assert_eq!(branch_mismatch("feat/x", "012e3c5"), None);
+    }
 
     #[test]
     fn test_resolve_target_commit_hash() {

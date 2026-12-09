@@ -6,6 +6,7 @@ mod launcher;
 mod lockfile;
 mod paths;
 mod update;
+mod version;
 
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
@@ -78,6 +79,18 @@ fn handle_subcommand(cli: &Cli, command: &Commands) -> Result<(), String> {
         Commands::Health => {
             let env_name = launcher::resolve_env_name_unchecked(cli)?;
             health::cmd_health(&env_name)?;
+        }
+        Commands::Check => {
+            let env_name = launcher::resolve_env_name_unchecked(cli)?;
+            version::cmd_check(&env_name)?;
+        }
+        Commands::Version => {
+            let env_name = launcher::resolve_env_name_unchecked(cli)?;
+            version::cmd_version(&env_name)?;
+        }
+        Commands::Latest { target, remote } => {
+            let env_name = launcher::resolve_env_name_unchecked(cli)?;
+            version::cmd_latest(&env_name, target, remote)?;
         }
     }
     Ok(())

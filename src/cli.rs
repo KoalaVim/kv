@@ -115,7 +115,7 @@ pub enum Commands {
         /// Git remote name
         #[arg(long, default_value = "origin")]
         remote: String,
-        /// Force update even if KoalaVim dir is dirty
+        /// Force update even if KoalaVim dir is dirty or on another branch
         #[arg(short, long)]
         force: bool,
         /// Skip running lazy restore after update
@@ -133,6 +133,19 @@ pub enum Commands {
     },
     /// Check health of KoalaVim dependencies
     Health,
+    /// Exit 0 when the env is installed (nvim from `kv install` and a KoalaVim checkout)
+    Check,
+    /// Print the commit KoalaVim is checked out at in the env
+    Version,
+    /// Print the commit `kv update` would move KoalaVim to
+    Latest {
+        /// Target commit or branch (default: master)
+        #[arg(long, default_value = "master")]
+        target: String,
+        /// Git remote name
+        #[arg(long, default_value = "origin")]
+        remote: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -546,6 +559,27 @@ mod tests {
                 assert!(force_reinstall);
             }
             _ => panic!("Expected Install subcommand"),
+        }
+    }
+
+    #[test]
+    fn test_cli_check_version() {
+        let cli = Cli::try_parse_from(["kv", "check"]).unwrap();
+        assert!(matches!(cli.command, Some(Commands::Check)));
+        let cli = Cli::try_parse_from(["kv", "--env", "e", "version"]).unwrap();
+        assert!(matches!(cli.command, Some(Commands::Version)));
+        assert_eq!(cli.env.as_deref(), Some("e"));
+    }
+
+    #[test]
+    fn test_cli_latest() {
+        let cli = Cli::try_parse_from(["kv", "latest", "--target", "dev"]).unwrap();
+        match cli.command {
+            Some(Commands::Latest { target, remote }) => {
+                assert_eq!(target, "dev");
+                assert_eq!(remote, "origin");
+            }
+            _ => panic!("Expected Latest subcommand"),
         }
     }
 

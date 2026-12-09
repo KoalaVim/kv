@@ -184,15 +184,14 @@ fn run_nvim(nvim_cmd: &OsString, env_name: &str, args: &[&str]) -> Result<Output
 /// The verification pass afterwards is not part of the workaround — it exists
 /// because a skipped checkout produces no task error, so lazy reporting
 /// "success" is not on its own evidence that anything moved.
-pub fn lazy_restore(env_name: &str) -> Result<(), String> {
-    let nvim_cmd = resolve_nvim(env_name);
-
-    // Phase 1: let lazy install any missing plugins and settle.
+/// Start the env's nvim headless once so lazy.nvim installs whatever is
+/// missing, KoalaVim itself included on a fresh env.
+pub fn install_missing_plugins(env_name: &str) -> Result<(), String> {
     eprintln!(
         "\n {} Installing missing plugins (if any)",
         ">>".yellow().bold(),
     );
-    let output = run_nvim(&nvim_cmd, env_name, &["--headless", "+qa"])?;
+    let output = run_nvim(&resolve_nvim(env_name), env_name, &["--headless", "+qa"])?;
     if !output.status.success() {
         eprintln!(
             "{} Plugin install phase exited with {}:\n{}",
@@ -201,6 +200,14 @@ pub fn lazy_restore(env_name: &str) -> Result<(), String> {
             String::from_utf8_lossy(&output.stderr).trim(),
         );
     }
+    Ok(())
+}
+
+pub fn lazy_restore(env_name: &str) -> Result<(), String> {
+    let nvim_cmd = resolve_nvim(env_name);
+
+    // Phase 1: let lazy install any missing plugins and settle.
+    install_missing_plugins(env_name)?;
 
     // Phase 2: re-assert the lockfile (phase 1 rewrote it), then restore.
     overwrite_lockfile(env_name)?;
