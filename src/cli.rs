@@ -43,6 +43,18 @@ pub struct Cli {
     #[arg(long)]
     pub ai: bool,
 
+    /// First message for the AI agent (with --ai). A bare `--prompt` (no
+    /// value) means no message, so launchers can append one or not.
+    #[arg(
+        long,
+        value_name = "MSG",
+        requires = "ai",
+        num_args = 0..=1,
+        default_missing_value = "",
+        allow_hyphen_values = true
+    )]
+    pub prompt: Option<OsString>,
+
     /// Start KoalaVim in debug mode, output goes to --debug_dir/<time_stamp>
     #[arg(short, long)]
     pub debug: bool,
@@ -223,6 +235,27 @@ mod tests {
         assert!(!cli.git);
         assert!(cli.env.is_none());
         assert!(cli.command.is_none());
+    }
+
+    #[test]
+    fn test_cli_ai_prompt_takes_one_whole_value() {
+        let cli = Cli::try_parse_from(["kv", "--ai", "--prompt", "-- fix it --now", "--", "codex"])
+            .unwrap();
+        assert!(cli.ai);
+        assert_eq!(cli.prompt, Some(OsString::from("-- fix it --now")));
+        assert_eq!(cli.nvim_args, vec![OsString::from("codex")]);
+    }
+
+    #[test]
+    fn test_cli_ai_bare_prompt_is_empty() {
+        let cli = Cli::try_parse_from(["kv", "--ai", "--prompt"]).unwrap();
+        assert_eq!(cli.prompt, Some(OsString::new()));
+        assert!(cli.nvim_args.is_empty());
+    }
+
+    #[test]
+    fn test_cli_prompt_requires_ai() {
+        assert!(Cli::try_parse_from(["kv", "--prompt", "hi"]).is_err());
     }
 
     #[test]

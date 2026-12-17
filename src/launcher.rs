@@ -174,6 +174,11 @@ fn build_koala_env(
         koala_env.push(("KOALA_ARGS".into(), join_args(&cli.nvim_args)));
     }
 
+    // Its own variable: KOALA_ARGS is split on whitespace, the message must stay whole.
+    if let Some(prompt) = cli.prompt.as_ref().filter(|p| !p.is_empty()) {
+        koala_env.push(("KOALA_AI_PROMPT".into(), prompt.clone()));
+    }
+
     Ok(koala_env)
 }
 
@@ -369,6 +374,44 @@ mod tests {
             Some(&OsString::from("/tmp/my.conf"))
         );
         assert!(!expected.exists());
+    }
+
+    #[test]
+    #[serial]
+    fn test_build_koala_env_passes_ai_prompt_whole() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", tmp.path().join("cfg"));
+        std::env::set_var("XDG_DATA_HOME", tmp.path().join("data"));
+
+        let msg = "fix the 'login' bug; $(not-a-command)\nthen -v test";
+        let cli = Cli::try_parse_from(["kv", "--ai", "--prompt", msg, "--", "claude"]).unwrap();
+        let mode = resolve_koala_mode(&cli).unwrap();
+        let env = build_koala_env(&cli, "main", "kvim", mode).unwrap();
+
+        assert_eq!(env_value(&env, "KOALA_MODE"), Some(&OsString::from("ai")));
+        assert_eq!(
+            env_value(&env, "KOALA_ARGS"),
+            Some(&OsString::from("claude"))
+        );
+        assert_eq!(
+            env_value(&env, "KOALA_AI_PROMPT"),
+            Some(&OsString::from(msg))
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_build_koala_env_bare_prompt_sets_nothing() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", tmp.path().join("cfg"));
+        std::env::set_var("XDG_DATA_HOME", tmp.path().join("data"));
+
+        for argv in [&["kv", "--ai", "--prompt"][..], &["kv", "--ai"][..]] {
+            let cli = Cli::try_parse_from(argv).unwrap();
+            let mode = resolve_koala_mode(&cli).unwrap();
+            let env = build_koala_env(&cli, "main", "kvim", mode).unwrap();
+            assert_eq!(env_value(&env, "KOALA_AI_PROMPT"), None, "{argv:?}");
+        }
     }
 
     #[test]
