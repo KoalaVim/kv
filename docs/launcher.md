@@ -41,9 +41,10 @@ kv --ai --prompt "fix the login bug" -- codex   # pick the agent
 
 - With agents-bridge running (its `bridge.json` names an executable `editor`), `kv` hands the call to `agents-bridge editor <file>`, with `kv --edit-prompt --fallback` as the fallback editor. A KoalaVim already subscribed for the agent takes the prompt there.
 - When no editor client takes it, or no bridge runs, and the agent is in a herdr or herdr-app pane (`HERDR_PANE_ID`, else `HC_TERMINAL_ID`), `kv` splits that pane and runs `kv --edit-prompt --pane <file>` in the new one. The layout is the bridge's `editor_pane` (`direction` `right` or `down`, `size` the new pane's share), default `right` / `0.5`. herdr-app gets `size` as is; herdr's `--ratio` is the share of the pane being split, so `1 - size`. Outside both hosts the light KoalaVim runs in place.
-- With the bridge, the pane joins it as an editor client for the agent (`KOALA_EDIT_PROMPT_AGENT`), reports `ready` on a FIFO (`KOALA_EDIT_PROMPT_READY`), and `kv` asks the bridge again so the agent is released at once; the text returns through `agent.fill`. If `ready` does not arrive in 5 s, or the second ask is not answered `opened`, `kv` waits for the pane instead (`KOALA_EDIT_PROMPT_DONE`) and exits with its status, so the agent reads the file.
+- With the bridge, `kv` splits the pane on a copy of the prompt and exits at once, so the agent draws again within milliseconds (as KoalaVim's editor proxy did before the bridge). The agent's own file is left as it was. The pane joins the bridge as an editor client for the agent (`KOALA_EDIT_PROMPT_AGENT`) and then runs the bridge's `editor` command itself (`KOALA_EDIT_PROMPT_ASK`) for the agent, so the bridge sends it the edit (the draft or the agent's text); closing it returns the text through `agent.fill`. If the bridge does not answer, the pane edits the copy as the prompt and still sends it on close.
+- Without a bridge, `kv` waits for the pane (`KOALA_EDIT_PROMPT_DONE`) and exits with its status, so the agent reads the file.
 
-`KOALA_EDITOR_NO_BRIDGE=1` skips the hand-off. `KOALA_EDIT_PROMPT_READY_TIMEOUT_MS` shortens the 5 s wait (tests). `--fallback` and `--pane` are internal stages.
+`KOALA_EDITOR_NO_BRIDGE=1` skips the hand-off. `--fallback` and `--pane` are internal stages.
 
 ## Virtual Envs
 

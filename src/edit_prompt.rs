@@ -30,6 +30,9 @@ pub const ENV_AGENT: &str = "KOALA_EDIT_PROMPT_AGENT";
 pub const ENV_FILE: &str = "KOALA_EDIT_PROMPT_FILE";
 pub const ENV_READY: &str = "KOALA_EDIT_PROMPT_READY";
 pub const ENV_DONE: &str = "KOALA_EDIT_PROMPT_DONE";
+/// The bridge's `editor` command: the pane runs it for the agent once it has joined the bridge, so
+/// the agent's `$EDITOR` call returns at once (KoalaVim's proxy did the same before the bridge).
+pub const ENV_ASK: &str = "KOALA_EDIT_PROMPT_ASK";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Direction {
@@ -657,6 +660,9 @@ fn run_fallback(
         // Outside a pane host: in the agent's terminal.
         return launcher::launch_edit_prompt(cli, file);
     };
+    if let (Some(editor), Some(agent)) = (bridge_editor, caller_key()) {
+        return open_and_return(cli, file, info, host, editor, agent);
+    }
     let mut rendezvous = Rendezvous::create()?;
     let mut env = passthrough_env();
     env.push((
@@ -712,6 +718,45 @@ fn run_fallback(
         Wait::Message(status) => Ok(status.parse().unwrap_or(1)),
         _ => Ok(1),
     }
+}
+
+/// With a bridge: start the pane on a copy of the prompt and return at once, so the agent draws
+/// again within milliseconds instead of waiting for the pane's KoalaVim to start and join the
+/// bridge. The pane asks the bridge for the edit itself (`KOALA_EDIT_PROMPT_ASK`) and hands the
+/// text back on close through `agent.fill`; the agent's own file is left as it was. The copy is
+/// needed because the agent may remove its file once `$EDITOR` returns.
+fn open_and_return(
+    cli: &Cli,
+    file: &OsString,
+    info: Option<&BridgeInfo>,
+    host: Host,
+    editor: &str,
+    agent: String,
+) -> Result<i32, String> {
+    let copy = std::env::temp_dir().join(format!(
+        "kv-edit-prompt-{}-{}.md",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    fs::copy(file, &copy).map_err(|e| format!("cannot copy the prompt to {}: {e}", copy.display()))?;
+    let mut env = passthrough_env();
+    env.push((ENV_AGENT.into(), agent));
+    env.push((ENV_ASK.into(), editor.to_string()));
+    let mut argv = self_args(cli, "--pane")?;
+    argv.push(copy.to_string_lossy().into_owned());
+    split(&SplitRequest {
+        host,
+        pane: info.map(|i| i.editor_pane).unwrap_or_default(),
+        argv,
+        env,
+        folder: std::env::current_dir()
+            .ok()
+            .map(|d| d.to_string_lossy().into_owned()),
+    })?;
+    Ok(0)
 }
 
 /// Ask the bridge again: the pane has joined it, so `opened` ends the call. The fallback editor

@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -169,13 +169,6 @@ fn s(v: &Value) -> &str {
     v.as_str().unwrap()
 }
 
-fn dead_pid() -> u32 {
-    let mut c = Command::new("true").spawn().unwrap();
-    let pid = c.id();
-    c.wait().unwrap();
-    pid
-}
-
 #[test]
 fn subscribed_koalavim_route_hands_the_call_to_the_bridge() {
     let rig = Rig::new();
@@ -203,14 +196,18 @@ fn subscribed_koalavim_route_hands_the_call_to_the_bridge() {
 }
 
 #[test]
-fn fallback_opens_a_pane_waits_for_ready_and_asks_the_bridge_again() {
+fn with_a_bridge_it_opens_the_pane_on_a_copy_and_returns_at_once() {
     let rig = Rig::new();
     rig.bridge_json("");
     let file = rig.prompt();
+    let before = fs::read_to_string(&file).unwrap();
     let child = rig.kv(
         &["--edit-prompt", file.to_str().unwrap()],
         Some(("HC_TERMINAL_ID", "t1")),
     );
+    // returns without waiting for the pane: the agent draws again at once
+    let (code, err) = finish(child);
+    assert_eq!(code, 0, "{err}");
     let split: Value = serde_json::from_str(&rig.wait_file("split.json")).unwrap();
     // defaults: no editor_pane in bridge.json
     assert_eq!(s(&split["pane"]), "p1");
@@ -219,27 +216,23 @@ fn fallback_opens_a_pane_waits_for_ready_and_asks_the_bridge_again() {
     assert_eq!(split["focus"], true);
     let argv: Vec<&str> = split["argv"].as_array().unwrap().iter().map(s).collect();
     assert_eq!(&argv[1..3], ["--edit-prompt", "--pane"]);
-    assert_eq!(*argv.last().unwrap(), file.to_str().unwrap());
+    // the pane edits a copy: the agent may remove its own file once $EDITOR returns
+    let copy = *argv.last().unwrap();
+    assert_ne!(copy, file.to_str().unwrap());
+    assert_eq!(fs::read_to_string(copy).unwrap(), before);
+    assert_eq!(fs::read_to_string(&file).unwrap(), before, "the agent's file is left as it was");
     let env = split_env(&split);
     assert_eq!(s(&env["KOALA_EDIT_PROMPT_AGENT"]), "app:t1@/s");
+    // the pane asks the bridge for the edit itself, with the bridge's editor command
+    assert!(s(&env["KOALA_EDIT_PROMPT_ASK"]).ends_with("agents-bridge editor"), "{env:?}");
+    assert!(!env.contains_key("KOALA_EDIT_PROMPT_READY") && !env.contains_key("KOALA_EDIT_PROMPT_DONE"));
     assert_eq!(
         s(&env["AGENTS_BRIDGE_DIR"]),
         rig.path("bridge").to_str().unwrap()
     );
-    // the pane joined the bridge
-    rig.set_mode("opened");
-    say(s(&env["KOALA_EDIT_PROMPT_READY"]), "ready");
-    let (code, err) = finish(child);
-    assert_eq!(code, 0, "{err}");
+    // one call: the agent's, answered with the fallback (this binary)
     let log = rig.log("bridge.log");
-    let calls: Vec<&str> = log.lines().collect();
-    assert_eq!(calls.len(), 2, "{log}");
-    assert!(
-        calls[0].contains("--edit-prompt --fallback") || calls[0].contains("fb=[/"),
-        "{log}"
-    );
-    // the second call cannot start another pane
-    assert!(calls[1].contains("fb=[false]"), "{log}");
+    assert_eq!(log.lines().count(), 1, "{log}");
 }
 
 #[test]
@@ -251,12 +244,10 @@ fn pane_layout_comes_from_the_bridges_editor_pane() {
         &["--edit-prompt", file.to_str().unwrap()],
         Some(("HC_TERMINAL_ID", "t1")),
     );
+    assert_eq!(finish(child).0, 0);
     let split: Value = serde_json::from_str(&rig.wait_file("split.json")).unwrap();
     assert_eq!(s(&split["direction"]), "down");
     assert_eq!(split["size"], 0.35);
-    rig.set_mode("opened");
-    say(s(&split_env(&split)["KOALA_EDIT_PROMPT_READY"]), "ready");
-    assert_eq!(finish(child).0, 0);
 }
 
 #[test]
@@ -268,6 +259,7 @@ fn herdr_split_uses_the_split_panes_share_as_ratio() {
         &["--edit-prompt", file.to_str().unwrap()],
         Some(("HERDR_PANE_ID", "w1-1")),
     );
+    assert_eq!(finish(child).0, 0);
     let log = rig.wait_file("herdr.log");
     let split_line = log.lines().find(|l| l.starts_with("pane split")).unwrap();
     assert!(
@@ -295,80 +287,6 @@ fn herdr_split_uses_the_split_panes_share_as_ratio() {
         run_line.contains("exec ") && run_line.contains("--edit-prompt --pane"),
         "{run_line}"
     );
-    let ready = split_line
-        .split_whitespace()
-        .find_map(|w| w.strip_prefix("KOALA_EDIT_PROMPT_READY="))
-        .unwrap()
-        .to_string();
-    rig.set_mode("opened");
-    say(&ready, "ready");
-    assert_eq!(finish(child).0, 0);
-}
-
-#[test]
-fn ready_timeout_falls_back_to_waiting_for_the_pane() {
-    let rig = Rig::new();
-    rig.bridge_json("");
-    let file = rig.prompt();
-    let child = rig.kv(
-        &["--edit-prompt", file.to_str().unwrap()],
-        Some(("HC_TERMINAL_ID", "t1")),
-    );
-    let split: Value = serde_json::from_str(&rig.wait_file("split.json")).unwrap();
-    let env = split_env(&split);
-    let done = s(&env["KOALA_EDIT_PROMPT_DONE"]).to_string();
-    // no "ready": after the timeout the pane is told to edit the file itself
-    let direct = Path::new(&done).with_file_name("direct");
-    let end = Instant::now() + Duration::from_secs(10);
-    while !direct.exists() {
-        assert!(Instant::now() < end, "never told the pane to edit directly");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    // the bridge was not asked again
-    assert_eq!(rig.log("bridge.log").lines().count(), 1);
-    say(&done, "0");
-    let (code, err) = finish(child);
-    assert_eq!(code, 0, "{err}");
-}
-
-#[test]
-fn the_wait_ends_with_the_panes_exit_status() {
-    let rig = Rig::new();
-    rig.bridge_json("");
-    let file = rig.prompt();
-    let child = rig.kv(
-        &["--edit-prompt", file.to_str().unwrap()],
-        Some(("HC_TERMINAL_ID", "t1")),
-    );
-    let split: Value = serde_json::from_str(&rig.wait_file("split.json")).unwrap();
-    say(s(&split_env(&split)["KOALA_EDIT_PROMPT_DONE"]), "3");
-    assert_eq!(finish(child).0, 3);
-}
-
-#[test]
-fn a_bridge_that_does_not_report_opened_leaves_the_pane_editing_the_file() {
-    let rig = Rig::new();
-    rig.bridge_json("");
-    let file = rig.prompt();
-    let child = rig.kv(
-        &["--edit-prompt", file.to_str().unwrap()],
-        Some(("HC_TERMINAL_ID", "t1")),
-    );
-    let split: Value = serde_json::from_str(&rig.wait_file("split.json")).unwrap();
-    let env = split_env(&split);
-    // mode stays "fallback": the second call is refused, and must not start another pane
-    say(s(&env["KOALA_EDIT_PROMPT_READY"]), "ready");
-    let done = s(&env["KOALA_EDIT_PROMPT_DONE"]).to_string();
-    let end = Instant::now() + Duration::from_secs(10);
-    while rig.log("bridge.log").lines().count() < 2 {
-        assert!(Instant::now() < end, "no second call");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    // the pane dies without a word: the agent keeps its input
-    let pid = Path::new(&done).with_file_name("pane.pid");
-    fs::write(pid, dead_pid().to_string()).unwrap();
-    let (code, _) = finish(child);
-    assert_eq!(code, 1);
 }
 
 #[test]
