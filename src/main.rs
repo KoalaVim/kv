@@ -1,4 +1,5 @@
 mod cli;
+mod edit_prompt;
 mod env;
 mod health;
 mod install;
@@ -34,6 +35,9 @@ fn run(cli: Cli) -> Result<(), String> {
     }
     if let Some(command) = &cli.command {
         return handle_subcommand(&cli, command);
+    }
+    if cli.edit_prompt {
+        std::process::exit(edit_prompt::run(cli)?);
     }
     launcher::launch_nvim(cli)
 }

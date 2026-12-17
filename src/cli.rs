@@ -55,6 +55,20 @@ pub struct Cli {
     )]
     pub prompt: Option<OsString>,
 
+    /// Edit an agent's prompt file (set as its $EDITOR): hands the call to
+    /// agents-bridge, else opens a light KoalaVim in a pane beside the agent.
+    /// Takes the prompt file as its argument.
+    #[arg(long, conflicts_with_all = ["git", "tree", "git_diff", "ai"])]
+    pub edit_prompt: bool,
+
+    /// (internal) --edit-prompt as agents-bridge's fallback editor
+    #[arg(long, hide = true, requires = "edit_prompt", conflicts_with = "pane")]
+    pub fallback: bool,
+
+    /// (internal) --edit-prompt: the light KoalaVim itself
+    #[arg(long, hide = true, requires = "edit_prompt")]
+    pub pane: bool,
+
     /// Start KoalaVim in debug mode, output goes to --debug_dir/<time_stamp>
     #[arg(short, long)]
     pub debug: bool,
@@ -256,6 +270,43 @@ mod tests {
     #[test]
     fn test_cli_prompt_requires_ai() {
         assert!(Cli::try_parse_from(["kv", "--prompt", "hi"]).is_err());
+    }
+
+    #[test]
+    fn test_cli_edit_prompt_takes_the_file() {
+        let cli = Cli::try_parse_from(["kv", "--edit-prompt", "/tmp/p.md"]).unwrap();
+        assert!(cli.edit_prompt && !cli.fallback && !cli.pane);
+        assert_eq!(cli.nvim_args, vec![OsString::from("/tmp/p.md")]);
+    }
+
+    #[test]
+    fn test_cli_edit_prompt_stages_and_line_argument() {
+        let cli =
+            Cli::try_parse_from(["kv", "--edit-prompt", "--fallback", "/tmp/p.md", "+3"]).unwrap();
+        assert!(cli.fallback && !cli.pane);
+        assert_eq!(
+            cli.nvim_args,
+            vec![OsString::from("/tmp/p.md"), OsString::from("+3")]
+        );
+        let cli = Cli::try_parse_from(["kv", "--edit-prompt", "--pane", "/tmp/p.md"]).unwrap();
+        assert!(cli.pane && !cli.fallback);
+    }
+
+    #[test]
+    fn test_cli_edit_prompt_stages_are_exclusive_and_need_edit_prompt() {
+        assert!(Cli::try_parse_from(["kv", "--edit-prompt", "--fallback", "--pane", "f"]).is_err());
+        assert!(Cli::try_parse_from(["kv", "--fallback", "f"]).is_err());
+        assert!(Cli::try_parse_from(["kv", "--pane", "f"]).is_err());
+    }
+
+    #[test]
+    fn test_cli_edit_prompt_excludes_the_other_modes() {
+        for mode in ["--git", "--tree", "--git-diff", "--ai"] {
+            assert!(
+                Cli::try_parse_from(["kv", "--edit-prompt", mode, "f"]).is_err(),
+                "{mode}"
+            );
+        }
     }
 
     #[test]

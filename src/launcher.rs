@@ -37,6 +37,34 @@ pub fn launch_nvim(cli: Cli) -> Result<(), String> {
     Ok(())
 }
 
+/// `kv --edit-prompt --pane`: the light KoalaVim on `file`, once (no restart loop). Returns
+/// nvim's exit code.
+pub fn launch_edit_prompt(cli: &Cli, file: &OsString) -> Result<i32, String> {
+    raise_nofile_limit();
+
+    let env_name = resolve_env_name(cli)?;
+    let appname = env_appname(&env_name);
+    let mut koala_env = build_koala_env(cli, &env_name, &appname, Some("edit-prompt"))?;
+    koala_env.push((crate::edit_prompt::ENV_FILE.into(), file.clone()));
+    // Only the file: the agent may add `+<line>` and the like
+    koala_env.push(("KOALA_ARGS".into(), file.clone()));
+    // The file is not an nvim argument: some plugins load eagerly when Neovim has arguments, and
+    // the mode opens `KOALA_EDIT_PROMPT_FILE` itself.
+    let params = build_nvim_params(cli, Some("edit-prompt"));
+
+    if cli.verbose {
+        let restart_indicator = env_data_dir(&env_name).join("restart_kvim");
+        print_verbose_info(&env_name, &appname, &restart_indicator, &koala_env, &params);
+    }
+
+    let status = Command::new(&params[0])
+        .args(&params[1..])
+        .envs(koala_env.iter().map(|(k, v)| (k, v)))
+        .status()
+        .map_err(|e| format!("Failed to launch nvim: {}", e))?;
+    Ok(status.code().unwrap_or(1))
+}
+
 pub fn resolve_env_name(cli: &Cli) -> Result<String, String> {
     let from_env_var = std::env::var("KV_ENV").ok();
     let env_name = cli
@@ -87,6 +115,7 @@ fn resolve_koala_mode(cli: &Cli) -> Result<Option<&'static str>, String> {
         (cli.tree, "git_tree"),
         (cli.git_diff, "git_diff"),
         (cli.ai, "ai"),
+        (cli.edit_prompt, "edit-prompt"),
     ];
     let active: Vec<_> = modes.iter().filter(|(flag, _)| *flag).collect();
     if active.len() > 1 {
@@ -396,6 +425,31 @@ mod tests {
         assert_eq!(
             env_value(&env, "KOALA_AI_PROMPT"),
             Some(&OsString::from(msg))
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn test_edit_prompt_is_a_koala_mode_without_a_session() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", tmp.path().join("cfg"));
+        std::env::set_var("XDG_DATA_HOME", tmp.path().join("data"));
+
+        let cli = Cli::try_parse_from(["kv", "--edit-prompt", "/tmp/p.md"]).unwrap();
+        let mode = resolve_koala_mode(&cli).unwrap();
+        assert_eq!(mode, Some("edit-prompt"));
+        let env = build_koala_env(&cli, "main", "kvim", mode).unwrap();
+        assert_eq!(
+            env_value(&env, "KOALA_MODE"),
+            Some(&OsString::from("edit-prompt"))
+        );
+        assert_eq!(
+            env_value(&env, "KOALA_NO_SESSION"),
+            Some(&OsString::from("1"))
+        );
+        assert_eq!(
+            env_value(&env, "KOALA_ARGS"),
+            Some(&OsString::from("/tmp/p.md"))
         );
     }
 

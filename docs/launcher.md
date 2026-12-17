@@ -35,6 +35,16 @@ kv --ai --prompt "fix the login bug"            # default agent with a first mes
 kv --ai --prompt "fix the login bug" -- codex   # pick the agent
 ```
 
+## Editing an agent's prompt
+
+`kv --edit-prompt <file>` is meant as an agent's `$EDITOR` / `$VISUAL` (`EDITOR="kv --edit-prompt"`). It edits the prompt file in a light KoalaVim (`KOALA_MODE=edit-prompt`) beside the agent:
+
+- With agents-bridge running (its `bridge.json` names an executable `editor`), `kv` hands the call to `agents-bridge editor <file>`, with `kv --edit-prompt --fallback` as the fallback editor. A KoalaVim already subscribed for the agent takes the prompt there.
+- When no editor client takes it, or no bridge runs, and the agent is in a herdr or herdr-app pane (`HERDR_PANE_ID`, else `HC_TERMINAL_ID`), `kv` splits that pane and runs `kv --edit-prompt --pane <file>` in the new one. The layout is the bridge's `editor_pane` (`direction` `right` or `down`, `size` the new pane's share), default `right` / `0.5`. herdr-app gets `size` as is; herdr's `--ratio` is the share of the pane being split, so `1 - size`. Outside both hosts the light KoalaVim runs in place.
+- With the bridge, the pane joins it as an editor client for the agent (`KOALA_EDIT_PROMPT_AGENT`), reports `ready` on a FIFO (`KOALA_EDIT_PROMPT_READY`), and `kv` asks the bridge again so the agent is released at once; the text returns through `agent.fill`. If `ready` does not arrive in 5 s, or the second ask is not answered `opened`, `kv` waits for the pane instead (`KOALA_EDIT_PROMPT_DONE`) and exits with its status, so the agent reads the file.
+
+`KOALA_EDITOR_NO_BRIDGE=1` skips the hand-off. `KOALA_EDIT_PROMPT_READY_TIMEOUT_MS` shortens the 5 s wait (tests). `--fallback` and `--pane` are internal stages.
+
 ## Virtual Envs
 
 Use `--env` to launch in a specific virtual koala env:
@@ -83,8 +93,9 @@ KoalaVim can request a restart by creating a `restart_kvim` file in the env's da
 | `KOALA_DEBUG_OUT` | Debug output file (when `-d` is used) |
 | `KOALA_NO_NOICE` | Set to `1` when `-n` is used |
 | `KOALA_NO_SESSION` | Set to `1` in mode launches |
-| `KOALA_MODE` | The active mode name (git, git_tree, git_diff, ai) |
+| `KOALA_MODE` | The active mode name (git, git_tree, git_diff, ai, edit-prompt) |
 | `KOALA_ARGS` | Joined positional args (in mode launches) |
+| `KOALA_EDIT_PROMPT_FILE` | The prompt file (`--edit-prompt`) |
 | `KOALA_AI_PROMPT` | The agent's first message (`--prompt`, when not empty) |
 | `KOALA_RESTART` | Set to `1` on restart iterations |
 | `PATH` | Prepended with env's bin dir if it exists |
